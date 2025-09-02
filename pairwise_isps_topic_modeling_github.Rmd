@@ -1,0 +1,1046 @@
+---
+title: "pairwise_isps_topic_modeling_v2"
+output: html_notebook
+---
+
+This is an [R Markdown](http://rmarkdown.rstudio.com) Notebook. When you execute code within the notebook, the results appear beneath the code. 
+
+Try executing this chunk by clicking the *Run* button within the chunk or by placing your cursor inside it and pressing *Cmd+Shift+Enter*. 
+
+```{r}
+library(tidyverse)
+library(ggseg)
+library(ggplot2)
+library(corrplot)
+library(dplyr)
+library(lme4)
+library(lmerTest)
+library(emmeans)
+library(sjPlot)  # For extracting confidence intervals
+library(ggeffects)
+library(optimx)
+```
+
+
+# load in data
+```{r}
+barmaid_tm <- read_csv("/Users/alexbarnett/Documents/cartoon_recall/pattern_sim_github/averaged_results_movie1_100.csv")
+```
+
+
+```{r}
+bluestreets_tm <- read_csv("/Users/alexbarnett/Documents/cartoon_recall/pattern_sim_github/averaged_results_movie2_100.csv")
+```
+
+
+```{r}
+# remove values that are statistically implausible
+barmaid_tm$z_value[barmaid_tm$z_value > 10.0] <- NaN
+barmaid_tm_avg <-barmaid_tm %>%
+  group_by(subject_i, subject_j,event,movie,pair_name) %>%
+  summarize(across(everything(),mean, na.rm=FALSE))
+```
+
+```{r}
+bluestreets_tm$z_value[bluestreets_tm$z_value > 10.0] <- NaN
+bluestreets_tm_avg <-bluestreets_tm %>%
+  group_by(subject_i, subject_j,event,movie,pair_name) %>%
+  summarize(across(everything(),mean, na.rm=FALSE), .groups = 'drop')
+```
+
+
+
+
+```{r}
+bluestreets_tm_avg$tm_sim_z <-bluestreets_tm_avg$z_value
+barmaid_tm_avg$tm_sim_z <-barmaid_tm_avg$z_value
+combined_movies_tm_df <-rbind(barmaid_tm_avg,bluestreets_tm_avg)
+```
+
+```{r}
+
+combined_movies_tm_df <- combined_movies_tm_df %>%
+  mutate(movie = recode(movie,
+                        `1` = "barmaid",
+                        `2` = "bluestreets"))
+```
+
+
+
+```{r}
+isc_viewing_data_frame_pairwise <- read_csv("/Users/alexbarnett/Documents/cartoon_recall/pattern_sim_github/isc_roi-0_data_frame_pairwise.csv")
+```
+
+```{r}
+## fisher z-transform the isc values
+isc_viewing_data_frame_pairwise$z_viewing = atanh(isc_viewing_data_frame_pairwise$isc_viewing)
+isc_viewing_data_frame_pairwise$z_recall = atanh(isc_viewing_data_frame_pairwise$isc_recall)
+
+#double the data so the random effects are fully crossed
+isc_viewing_data_frame_pairwise_2 = isc_viewing_data_frame_pairwise
+
+isc_viewing_data_frame_pairwise_2$sub_name_1 = isc_viewing_data_frame_pairwise$sub_name_2
+isc_viewing_data_frame_pairwise_2$sub_name_2 = isc_viewing_data_frame_pairwise$sub_name_1
+
+isc_viewing_data_frame_pairwise_2$true_cd_sub_name_1 = isc_viewing_data_frame_pairwise$true_cd_sub_name_2
+isc_viewing_data_frame_pairwise_2$true_cd_sub_name_2 = isc_viewing_data_frame_pairwise$true_cd_sub_name_1
+
+isc_viewing_data_frame_pairwise_2$true_pd_sub_name_1 = isc_viewing_data_frame_pairwise$true_pd_sub_name_2
+isc_viewing_data_frame_pairwise_2$true_pd_sub_name_2 = isc_viewing_data_frame_pairwise$true_pd_sub_name_1
+
+isc_viewing_data_frame_pairwise_2$unorg_cd_sub_name_1 = isc_viewing_data_frame_pairwise$unorg_cd_sub_name_2
+isc_viewing_data_frame_pairwise_2$unorg_cd_sub_name_2 = isc_viewing_data_frame_pairwise$unorg_cd_sub_name_1
+
+isc_viewing_data_frame_pairwise_2$unorg_pd_sub_name_1 = isc_viewing_data_frame_pairwise$unorg_pd_sub_name_2
+isc_viewing_data_frame_pairwise_2$unorg_pd_sub_name_2 = isc_viewing_data_frame_pairwise$unorg_pd_sub_name_1
+
+isc_data_frame_pairwise = rbind(isc_viewing_data_frame_pairwise,isc_viewing_data_frame_pairwise_2)
+
+isc_data_frame_pairwise$prop_cd_sub_name_1 <- isc_data_frame_pairwise$true_cd_sub_name_1/ (isc_data_frame_pairwise$true_pd_sub_name_1+isc_data_frame_pairwise$true_cd_sub_name_1)
+
+isc_data_frame_pairwise$prop_cd_sub_name_2 <- isc_data_frame_pairwise$true_cd_sub_name_2/(isc_data_frame_pairwise$true_pd_sub_name_2+isc_data_frame_pairwise$true_cd_sub_name_2)
+
+merged_df <- inner_join(isc_data_frame_pairwise, combined_movies_tm_df, by = c("pair_name","event","movie"))
+merged_df <- merged_df %>% mutate(true_details_sub_name_1 =true_cd_sub_name_1 + true_pd_sub_name_1) 
+merged_df <- merged_df %>% mutate(true_details_sub_name_2 =true_cd_sub_name_2 + true_pd_sub_name_2) 
+
+merged_df <- merged_df %>% mutate(unorg_details_sub_name_1 =unorg_cd_sub_name_1 + unorg_pd_sub_name_1) 
+merged_df <- merged_df %>% mutate(unorg_details_sub_name_2 =unorg_cd_sub_name_2 + unorg_pd_sub_name_2) 
+```
+
+```{r}
+write_csv(merged_df, "merged_df_may2025.csv")
+```
+
+
+# load in df that has length of recalled event
+
+```{r}
+fmri_recall_event_boundaries <- read_csv('/Users/alexbarnett/Documents/cartoon_recall/pattern_sim_2/fmri_recall_event_boundaries_14events_each.csv')
+
+## combine the event_length variable into my merged df
+```
+
+```{r}
+# ── 1.  Make sure the lookup table is unique on (subject, event, movie) ──
+fmri_recall_event_boundaries <- fmri_recall_event_boundaries %>%                       # df2 has: subject, event, movie, event_length …
+  group_by(subject, event, movie) %>%       # collapse duplicates, if any
+  summarise(event_length = mean(event_length),
+            .groups = "drop")
+
+# ── 2.  Bring event length for subject 1 ──
+merged_df <- merged_df %>%
+  left_join(
+    fmri_recall_event_boundaries %>% 
+      rename(event_length_sub1 = event_length),
+    by = c("sub_name_1" = "subject", "event", "movie")
+  ) %>%
+  
+  # ── 3.  Bring event length for subject 2 ──
+  left_join(
+    fmri_recall_event_boundaries %>% 
+      rename(event_length_sub2 = event_length),
+    by = c("sub_name_2" = "subject", "event", "movie")
+  )
+```
+
+
+# data to load
+```{r}
+merged_df <- read_csv("merged_df_may2025.csv")
+```
+
+## mean centre some variables
+
+```{r}
+merged_df<- merged_df%>%
+  group_by(sub_name_1) %>%
+  mutate(true_details_sub_name_1_cent = true_details_sub_name_1 - mean(true_details_sub_name_1)) %>%
+  ungroup()
+
+merged_df<- merged_df%>%
+  group_by(sub_name_2) %>%
+  mutate(true_details_sub_name_2_cent = true_details_sub_name_2 - mean(true_details_sub_name_2)) %>%
+  ungroup()
+```
+
+
+
+## relate tm_similarity to details
+
+```{r}
+model <- lmer(tm_sim_z~true_details_sub_name_1+true_details_sub_name_2+(1|sub_name_1)+(1|sub_name_2),data =merged_df)
+print(summary(model))
+```
+
+## correct for degrees of freedom and standard error estimates
+```{r}
+term_name = "true_details_sub_name_1"
+
+
+fixed_effects <- fixef(model)
+slope_true_cd <- fixed_effects[term_name]
+
+# Extract standard errors for the fixed effects
+fixed_effects_se <- coef(summary(model))[, "Std. Error"]
+
+# Extract the standard error for the specific slope ('Days')
+se_true_cd <- fixed_effects_se[term_name]
+
+n_observations <- nobs(model)
+
+se_adjust = se_true_cd*sqrt(n_observations-length(fixed_effects))/sqrt(n_observations/2-length(fixed_effects))
+
+t_new =  slope_true_cd/se_adjust
+
+# Calculate the two-tailed p-value
+p_value <- 2 * (1 - pt(abs(t_new), n_observations/2-length(fixed_effects)))
+print(p_value)
+print(n_observations/2-length(fixed_effects))
+```
+
+
+
+
+
+```{r}
+model <- lmer(tm_sim_z~unorg_details_sub_name_1+unorg_details_sub_name_2+(1|sub_name_1)+(1|sub_name_2)+(1|event),data =filter(merged_df,tm_sim_z!=Inf))
+print(summary(model))
+```
+## correct for df and se due to doubling
+```{r}
+term_name = "unorg_details_sub_name_1"
+
+
+fixed_effects <- fixef(model)
+slope_true_cd <- fixed_effects[term_name]
+
+# Extract standard errors for the fixed effects
+fixed_effects_se <- coef(summary(model))[, "Std. Error"]
+
+# Extract the standard error for the specific slope ('Days')
+se_true_cd <- fixed_effects_se[term_name]
+
+n_observations <- nobs(model)
+
+se_adjust = se_true_cd*sqrt(n_observations-length(fixed_effects))/sqrt(n_observations/2-length(fixed_effects))
+
+t_new =  slope_true_cd/se_adjust
+
+# Calculate the two-tailed p-value
+p_value <- 2 * (1 - pt(abs(t_new), n_observations/2-length(fixed_effects)))
+print(p_value)
+print(n_observations/2-length(fixed_effects))
+```
+
+## the models don't appear to converge well for recall ISPS so installing optimx
+
+
+
+
+## run through each ROI and calculate how isps at encoding and recall relates to topic similarity
+
+```{r}
+file_list <- list("/Users/alexbarnett/Documents/cartoon_recall/pattern_sim_github/isc_roi-0_data_frame_pairwise.csv", 
+                  "/Users/alexbarnett/Documents/cartoon_recall/pattern_sim_github/isc_roi-1_data_frame_pairwise.csv",
+                  "/Users/alexbarnett/Documents/cartoon_recall/pattern_sim_github/isc_roi-2_data_frame_pairwise.csv",
+                  "/Users/alexbarnett/Documents/cartoon_recall/pattern_sim_github/isc_roi-3_data_frame_pairwise.csv",
+                  "/Users/alexbarnett/Documents/cartoon_recall/pattern_sim_github/isc_roi-4_data_frame_pairwise.csv",
+                  "/Users/alexbarnett/Documents/cartoon_recall/pattern_sim_github/isc_roi-5_data_frame_pairwise.csv",
+                  "/Users/alexbarnett/Documents/cartoon_recall/pattern_sim_github/isc_roi-6_data_frame_pairwise.csv",
+                  "/Users/alexbarnett/Documents/cartoon_recall/pattern_sim_github/isc_roi-7_data_frame_pairwise.csv",
+                  "/Users/alexbarnett/Documents/cartoon_recall/pattern_sim_github/isc_roi-8_data_frame_pairwise.csv") 
+roi_list <-c('PMC',
+             'dmPFC',
+             'Lat_temp',
+             'vmPFC',
+             'MTL',
+             'POS_PreC',
+             'Inf_Par',
+             'PM_LatPar',
+             'AT_LatPar')
+# Initialize an empty data frame to store results
+results <- data.frame(
+  file = character(),  # To record file name or data set identifier
+  term = character(),  # Model term
+  t_value = numeric(), # t-value
+  p_value = numeric(), # p-value
+  stringsAsFactors = FALSE
+)
+term_list <- list("scale(tm_sim_z)",
+                  "true_details_sub_name_1_cent",
+                  "(Intercept)")
+i=1
+# Loop through each data frame
+for (file in file_list) {
+  
+  # Load the data frame
+  isc_viewing_data_frame_pairwise <- read.csv(file)
+  
+  ## fisher z-transform the isc values
+  isc_viewing_data_frame_pairwise$z_viewing = atanh(isc_viewing_data_frame_pairwise$isc_viewing)
+  isc_viewing_data_frame_pairwise$z_recall = atanh(isc_viewing_data_frame_pairwise$isc_recall)
+
+  
+  #double the data so the random effects are fully crossed
+  isc_viewing_data_frame_pairwise_2 = isc_viewing_data_frame_pairwise
+  
+  isc_viewing_data_frame_pairwise_2$sub_name_1 = isc_viewing_data_frame_pairwise$sub_name_2
+  isc_viewing_data_frame_pairwise_2$sub_name_2 = isc_viewing_data_frame_pairwise$sub_name_1
+  
+  isc_viewing_data_frame_pairwise_2$true_cd_sub_name_1 = isc_viewing_data_frame_pairwise$true_cd_sub_name_2
+  isc_viewing_data_frame_pairwise_2$true_cd_sub_name_2 = isc_viewing_data_frame_pairwise$true_cd_sub_name_1
+  
+  isc_viewing_data_frame_pairwise_2$true_pd_sub_name_1 = isc_viewing_data_frame_pairwise$true_pd_sub_name_2
+  isc_viewing_data_frame_pairwise_2$true_pd_sub_name_2 = isc_viewing_data_frame_pairwise$true_pd_sub_name_1
+  
+  isc_viewing_data_frame_pairwise_2$unorg_cd_sub_name_1 = isc_viewing_data_frame_pairwise$unorg_cd_sub_name_2
+  isc_viewing_data_frame_pairwise_2$unorg_cd_sub_name_2 = isc_viewing_data_frame_pairwise$unorg_cd_sub_name_1
+  
+  isc_viewing_data_frame_pairwise_2$unorg_pd_sub_name_1 = isc_viewing_data_frame_pairwise$unorg_pd_sub_name_2
+  isc_viewing_data_frame_pairwise_2$unorg_pd_sub_name_2 = isc_viewing_data_frame_pairwise$unorg_pd_sub_name_1
+
+  
+  isc_data_frame_pairwise = rbind(isc_viewing_data_frame_pairwise,isc_viewing_data_frame_pairwise_2)
+  
+  merged_df <- inner_join(isc_data_frame_pairwise, combined_movies_tm_df, by = c("pair_name","event","movie"))
+  merged_df <- merged_df %>% mutate(true_details_sub_name_1 =true_cd_sub_name_1 + true_pd_sub_name_1) 
+  merged_df <- merged_df %>% mutate(true_details_sub_name_2 =true_cd_sub_name_2 + true_pd_sub_name_2) 
+  
+  merged_df <- merged_df %>% mutate(unorg_details_sub_name_1 =unorg_cd_sub_name_1 + unorg_pd_sub_name_1) 
+  merged_df <- merged_df %>% mutate(unorg_details_sub_name_2 =unorg_cd_sub_name_2 + unorg_pd_sub_name_2)
+  
+  merged_df <- merged_df %>% mutate(event_label = paste(movie,event,sep='_'))
+  merged_df<- merged_df%>%
+  group_by(sub_name_1) %>%
+  mutate(true_details_sub_name_1_cent = true_details_sub_name_1 - mean(true_details_sub_name_1)) %>%
+  ungroup()
+
+  merged_df<- merged_df%>%
+  group_by(sub_name_2) %>%
+  mutate(true_details_sub_name_2_cent = true_details_sub_name_2 - mean(true_details_sub_name_2)) %>%
+  ungroup()
+  
+    # ── 1.  Make sure the lookup table is unique on (subject, event, movie) ──
+  fmri_recall_event_boundaries <- fmri_recall_event_boundaries %>%                       # df2 has: subject, event, movie, event_length …
+    group_by(subject, event, movie) %>%       # collapse duplicates, if any
+    summarise(event_length = mean(event_length),
+              .groups = "drop")
+  
+  # ── 2.  Bring event length for subject 1 ──
+  merged_df <- merged_df %>%
+    left_join(
+      fmri_recall_event_boundaries %>% 
+        rename(event_length_sub1 = event_length),
+      by = c("sub_name_1" = "subject", "event", "movie")
+    ) %>%
+    
+    # ── 3.  Bring event length for subject 2 ──
+    left_join(
+      fmri_recall_event_boundaries %>% 
+        rename(event_length_sub2 = event_length),
+      by = c("sub_name_2" = "subject", "event", "movie")
+    )
+  
+  model <- lmer(z_viewing~scale(tm_sim_z)+true_details_sub_name_1_cent+true_details_sub_name_2_cent+(1|sub_name_1)+(1|sub_name_2),data =merged_df) 
+  print(summary(model))
+  
+    # Extract summary of the model
+  model_summary <- summary(model)
+  for (term_name in term_list) {
+  
+
+
+  fixed_effects <- fixef(model)
+  slope_true_cd <- fixed_effects[term_name]
+  
+  # Extract standard errors for the fixed effects 
+  fixed_effects_se <- coef(summary(model))[, "Std. Error"]
+  
+  # Extract the standard error for the specific slope ('Days')
+  se_true_cd <- fixed_effects_se[term_name]
+  
+  n_observations <- nobs(model)
+  
+  se_adjust = se_true_cd*sqrt(n_observations-length(fixed_effects))/sqrt(n_observations/2-length(fixed_effects))
+  
+  t_new =  slope_true_cd/se_adjust
+  
+  # Calculate the two-tailed p-value
+  p_value <- 2 * (1 - pt(abs(t_new), n_observations/2-length(fixed_effects)))
+
+  
+  # Append results to the results data frame
+  results <- results %>%
+    add_row(file = roi_list[i], term = term_name, t_value = t_new, p_value = p_value)
+  }
+  i=i+1
+}
+print(n_observations/2-length(fixed_effects))
+# Print the results
+print(results)
+```
+
+```{r}
+# Save the results to a CSV file (optional)
+write.csv(results, "viewing_results_June2025.csv", row.names = FALSE)
+```
+
+
+
+### run through each ROI and calculate how isps at encoding relates to topic similarity and save the beta and se
+```{r}
+file_list <- list("/Users/alexbarnett/Documents/cartoon_recall/pattern_sim_2/isc_roi-0_data_frame_pairwise.csv", 
+                  "/Users/alexbarnett/Documents/cartoon_recall/pattern_sim_2/isc_roi-1_data_frame_pairwise.csv",
+                  "/Users/alexbarnett/Documents/cartoon_recall/pattern_sim_2/isc_roi-2_data_frame_pairwise.csv",
+                  "/Users/alexbarnett/Documents/cartoon_recall/pattern_sim_2/isc_roi-3_data_frame_pairwise.csv",
+                  "/Users/alexbarnett/Documents/cartoon_recall/pattern_sim_2/isc_roi-4_data_frame_pairwise.csv",
+                  "/Users/alexbarnett/Documents/cartoon_recall/pattern_sim_2/isc_roi-5_data_frame_pairwise.csv",
+                  "/Users/alexbarnett/Documents/cartoon_recall/pattern_sim_2/isc_roi-6_data_frame_pairwise.csv",
+                  "/Users/alexbarnett/Documents/cartoon_recall/pattern_sim_2/isc_roi-7_data_frame_pairwise.csv",
+                  "/Users/alexbarnett/Documents/cartoon_recall/pattern_sim_2/isc_roi-8_data_frame_pairwise.csv",
+                  "/Users/alexbarnett/Documents/cartoon_recall/pattern_sim_2/isc_roi-control_data_frame_pairwise.csv") 
+roi_list <-c('PMC',
+             'dmPFC',
+             'ATL',
+             'vmPFC',
+             'MTL',
+             'PreC',
+             'vLP',
+             'dLP',
+             'aLP',
+             'SMC')
+# Initialize an empty data frame to store results
+results <- data.frame(
+  file = character(),  # To record file name or data set identifier
+  term = character(),  # Model term
+  term_beta = numeric(), # t-value
+  term_se = numeric(), # p-value
+  stringsAsFactors = FALSE
+)
+term_list <- list("scale(tm_sim_z)")
+i=1
+# Loop through each data frame
+for (file in file_list) {
+  
+  # Load the data frame
+  isc_viewing_data_frame_pairwise <- read.csv(file)
+  
+  ## fisher z-transform the isc values
+  isc_viewing_data_frame_pairwise$z_viewing = atanh(isc_viewing_data_frame_pairwise$isc_viewing)
+  isc_viewing_data_frame_pairwise$z_recall = atanh(isc_viewing_data_frame_pairwise$isc_recall)
+
+  
+  #double the data so the random effects are fully crossed
+  isc_viewing_data_frame_pairwise_2 = isc_viewing_data_frame_pairwise
+  
+  isc_viewing_data_frame_pairwise_2$sub_name_1 = isc_viewing_data_frame_pairwise$sub_name_2
+  isc_viewing_data_frame_pairwise_2$sub_name_2 = isc_viewing_data_frame_pairwise$sub_name_1
+  
+  isc_viewing_data_frame_pairwise_2$true_cd_sub_name_1 = isc_viewing_data_frame_pairwise$true_cd_sub_name_2
+  isc_viewing_data_frame_pairwise_2$true_cd_sub_name_2 = isc_viewing_data_frame_pairwise$true_cd_sub_name_1
+  
+  isc_viewing_data_frame_pairwise_2$true_pd_sub_name_1 = isc_viewing_data_frame_pairwise$true_pd_sub_name_2
+  isc_viewing_data_frame_pairwise_2$true_pd_sub_name_2 = isc_viewing_data_frame_pairwise$true_pd_sub_name_1
+  
+  isc_viewing_data_frame_pairwise_2$unorg_cd_sub_name_1 = isc_viewing_data_frame_pairwise$unorg_cd_sub_name_2
+  isc_viewing_data_frame_pairwise_2$unorg_cd_sub_name_2 = isc_viewing_data_frame_pairwise$unorg_cd_sub_name_1
+  
+  isc_viewing_data_frame_pairwise_2$unorg_pd_sub_name_1 = isc_viewing_data_frame_pairwise$unorg_pd_sub_name_2
+  isc_viewing_data_frame_pairwise_2$unorg_pd_sub_name_2 = isc_viewing_data_frame_pairwise$unorg_pd_sub_name_1
+  
+  isc_viewing_data_frame_pairwise_2$correlation_z_sub_1 = isc_viewing_data_frame_pairwise$correlation_z_sub_2
+  isc_viewing_data_frame_pairwise_2$correlation_z_sub_2 = isc_viewing_data_frame_pairwise$correlation_z_sub_1
+  
+  isc_viewing_data_frame_pairwise_2$delay_sub_name_1 = isc_viewing_data_frame_pairwise$delay_sub_name_2
+  isc_viewing_data_frame_pairwise_2$delay_sub_name_2 = isc_viewing_data_frame_pairwise$delay_sub_name_1
+  
+  isc_data_frame_pairwise = rbind(isc_viewing_data_frame_pairwise,isc_viewing_data_frame_pairwise_2)
+  
+  merged_df <- inner_join(isc_data_frame_pairwise, combined_movies_tm_df, by = c("pair_name","event","movie"))
+  merged_df <- merged_df %>% mutate(true_details_sub_name_1 =true_cd_sub_name_1 + true_pd_sub_name_1) 
+  merged_df <- merged_df %>% mutate(true_details_sub_name_2 =true_cd_sub_name_2 + true_pd_sub_name_2) 
+  
+  merged_df <- merged_df %>% mutate(unorg_details_sub_name_1 =unorg_cd_sub_name_1 + unorg_pd_sub_name_1) 
+  merged_df <- merged_df %>% mutate(unorg_details_sub_name_2 =unorg_cd_sub_name_2 + unorg_pd_sub_name_2)
+  
+  merged_df <- merged_df %>% mutate(event_label = paste(movie,event,sep='_'))
+  merged_df<- merged_df%>%
+  group_by(sub_name_1.x) %>%
+  mutate(true_details_sub_name_1_cent = true_details_sub_name_1 - mean(true_details_sub_name_1)) %>%
+  ungroup()
+
+  merged_df<- merged_df%>%
+  group_by(sub_name_2.x) %>%
+  mutate(true_details_sub_name_2_cent = true_details_sub_name_2 - mean(true_details_sub_name_2)) %>%
+  ungroup()
+  
+  model <- lmer(z_viewing~scale(tm_sim_z)+true_details_sub_name_1_cent+true_details_sub_name_2_cent+(1|sub_name_1.x)+(1|sub_name_2.x),data =merged_df) 
+  print(summary(model))
+  
+    # Extract summary of the model
+  model_summary <- summary(model)
+  for (term_name in term_list) {
+  
+
+
+  fixed_effects <- fixef(model)
+  slope_true_cd <- fixed_effects[term_name]
+  
+  # Extract standard errors for the fixed effects 
+  fixed_effects_se <- coef(summary(model))[, "Std. Error"]
+  
+  # Extract the standard error for the specific slope ('Days')
+  se_true_cd <- fixed_effects_se[term_name]
+  
+  n_observations <- nobs(model)
+  
+  se_adjust = se_true_cd*sqrt(n_observations-length(fixed_effects))/sqrt(n_observations/2-length(fixed_effects))
+  
+  t_new =  slope_true_cd/se_adjust
+  
+  # Calculate the two-tailed p-value
+  p_value <- 2 * (1 - pt(abs(t_new), n_observations/2-length(fixed_effects)))
+
+  
+  # Append results to the results data frame
+  results <- results %>%
+    add_row(file = roi_list[i], term = term_name, term_beta = fixed_effects['scale(tm_sim_z)'], term_se = se_adjust)
+  }
+  i=i+1
+}
+print(n_observations/2-length(fixed_effects))
+# Print the results
+print(results)
+```
+
+
+```{r}
+roi_list <-c('PMC',
+             'dmPFC',
+             'ATL',
+             'vmPFC',
+             'MTL',
+             'PreC',
+             'vLP',
+             'dLP',
+             'aLP',
+             'SMC')
+
+colors <- c("#63aff9","#ff0000","#ff7700","#f5c042","#2c9741","#8adA99","#003300","#3c1d8a","#a61712","#60ebeb")
+p<-ggplot(results,aes( y = term_beta, x = fct_relevel(file,"vmPFC","PMC","dLP","aLP","dmPFC","ATL","MTL","PreC", "vLP", "SMC"), color = file)) +
+  geom_point(size =5) +
+  geom_errorbar(aes(ymin =term_beta-term_se, ymax = term_beta+term_se), width = 0,linewidth=2) +
+  geom_hline(yintercept = 0, linetype ="dashed", color = "gray40") +
+  theme_minimal() +
+  ylim(-0.002, .0115)+
+  scale_color_manual(values =setNames(colors, results$file))+
+  labs(title = "Encoding ISPS",size = 40)+
+  theme(
+    plot.title=element_text(size = 30, hjust =0.5),
+    plot.margin = unit(c(1,.5,.5,.5),"cm"),
+    panel.grid.major.x = element_blank(),
+    #panel.grid.major.y = element_blank(),
+    panel.grid.minor.y = element_blank(),
+    panel.border = element_blank(),
+    axis.title.y = element_text(size = 30),
+    axis.title.x = element_blank(),
+    axis.line = element_line(color = "black"),
+    axis.ticks = element_line(color = "black"),
+    axis.text = element_text(size = 25),
+    axis.text.x = element_text(angle=90,size = 18),
+    legend.position = "none") +
+    ylab("Model Estimate")
+  
+  
+
+ggsave('encodingISPS_topicSim_estimates_v3.png', width = 4.5,height = 6, units = "in", dpi = 300)
+
+```
+
+### recall
+
+```{r}
+file_list <- list("/Users/alexbarnett/Documents/cartoon_recall/pattern_sim_github/isc_roi-0_data_frame_pairwise.csv", 
+                  "/Users/alexbarnett/Documents/cartoon_recall/pattern_sim_github/isc_roi-1_data_frame_pairwise.csv",
+                  "/Users/alexbarnett/Documents/cartoon_recall/pattern_sim_github/isc_roi-2_data_frame_pairwise.csv",
+                  "/Users/alexbarnett/Documents/cartoon_recall/pattern_sim_github/isc_roi-3_data_frame_pairwise.csv",
+                  "/Users/alexbarnett/Documents/cartoon_recall/pattern_sim_github/isc_roi-4_data_frame_pairwise.csv",
+                  "/Users/alexbarnett/Documents/cartoon_recall/pattern_sim_github/isc_roi-5_data_frame_pairwise.csv",
+                  "/Users/alexbarnett/Documents/cartoon_recall/pattern_sim_github/isc_roi-6_data_frame_pairwise.csv",
+                  "/Users/alexbarnett/Documents/cartoon_recall/pattern_sim_github/isc_roi-7_data_frame_pairwise.csv",
+                  "/Users/alexbarnett/Documents/cartoon_recall/pattern_sim_github/isc_roi-8_data_frame_pairwise.csv",
+                  "/Users/alexbarnett/Documents/cartoon_recall/pattern_sim_github/isc_roi-control_data_frame_pairwise.csv") 
+roi_list <-c('PMC',
+             'dmPFC',
+             'ATL',
+             'vmPFC',
+             'MTL',
+             'PreC',
+             'vLP',
+             'dLP',
+             'aLP',
+             'SMC',)
+# Initialize an empty data frame to store results
+results <- data.frame(
+  file = character(),  # To record file name or data set identifier
+  term = character(),  # Model term
+  t_value = numeric(), # t-value
+  p_value = numeric(), # p-value
+  stringsAsFactors = FALSE
+)
+term_list <- list("scale(tm_sim_z)",
+                  "true_details_sub_name_1_cent",
+                  "(Intercept)")
+i=1
+# Loop through each data frame
+for (file in file_list) {
+  
+  # Load the data frame
+  isc_viewing_data_frame_pairwise <- read.csv(file)
+  
+  ## fisher z-transform the isc values
+  isc_viewing_data_frame_pairwise$z_viewing = atanh(isc_viewing_data_frame_pairwise$isc_viewing)
+  isc_viewing_data_frame_pairwise$z_recall = atanh(isc_viewing_data_frame_pairwise$isc_recall)
+
+  
+  #double the data so the random effects are fully crossed
+  isc_viewing_data_frame_pairwise_2 = isc_viewing_data_frame_pairwise
+  
+  isc_viewing_data_frame_pairwise_2$sub_name_1 = isc_viewing_data_frame_pairwise$sub_name_2
+  isc_viewing_data_frame_pairwise_2$sub_name_2 = isc_viewing_data_frame_pairwise$sub_name_1
+  
+  isc_viewing_data_frame_pairwise_2$true_cd_sub_name_1 = isc_viewing_data_frame_pairwise$true_cd_sub_name_2
+  isc_viewing_data_frame_pairwise_2$true_cd_sub_name_2 = isc_viewing_data_frame_pairwise$true_cd_sub_name_1
+  
+  isc_viewing_data_frame_pairwise_2$true_pd_sub_name_1 = isc_viewing_data_frame_pairwise$true_pd_sub_name_2
+  isc_viewing_data_frame_pairwise_2$true_pd_sub_name_2 = isc_viewing_data_frame_pairwise$true_pd_sub_name_1
+  
+  isc_viewing_data_frame_pairwise_2$unorg_cd_sub_name_1 = isc_viewing_data_frame_pairwise$unorg_cd_sub_name_2
+  isc_viewing_data_frame_pairwise_2$unorg_cd_sub_name_2 = isc_viewing_data_frame_pairwise$unorg_cd_sub_name_1
+  
+  isc_viewing_data_frame_pairwise_2$unorg_pd_sub_name_1 = isc_viewing_data_frame_pairwise$unorg_pd_sub_name_2
+  isc_viewing_data_frame_pairwise_2$unorg_pd_sub_name_2 = isc_viewing_data_frame_pairwise$unorg_pd_sub_name_1
+  
+  isc_data_frame_pairwise = rbind(isc_viewing_data_frame_pairwise,isc_viewing_data_frame_pairwise_2)
+  
+  merged_df <- inner_join(isc_data_frame_pairwise, combined_movies_tm_df, by = c("pair_name","event","movie"))
+  merged_df <- merged_df %>% mutate(true_details_sub_name_1 =true_cd_sub_name_1 + true_pd_sub_name_1) 
+  merged_df <- merged_df %>% mutate(true_details_sub_name_2 =true_cd_sub_name_2 + true_pd_sub_name_2) 
+  
+  merged_df <- merged_df %>% mutate(unorg_details_sub_name_1 =unorg_cd_sub_name_1 + unorg_pd_sub_name_1) 
+  merged_df <- merged_df %>% mutate(unorg_details_sub_name_2 =unorg_cd_sub_name_2 + unorg_pd_sub_name_2)
+  
+  merged_df <- merged_df %>% mutate(event_label = paste(movie,event,sep='_'))
+  merged_df<- merged_df%>%
+  group_by(sub_name_1) %>%
+  mutate(true_details_sub_name_1_cent = true_details_sub_name_1 - mean(true_details_sub_name_1)) %>%
+  ungroup()
+
+  merged_df<- merged_df%>%
+  group_by(sub_name_2) %>%
+  mutate(true_details_sub_name_2_cent = true_details_sub_name_2 - mean(true_details_sub_name_2)) %>%
+  ungroup()
+  
+  # ── 1.  Make sure the lookup table is unique on (subject, event, movie) ──
+  fmri_recall_event_boundaries <- fmri_recall_event_boundaries %>%                       # df2 has: subject, event, movie, event_length …
+    group_by(subject, event, movie) %>%       # collapse duplicates, if any
+    summarise(event_length = mean(event_length),
+              .groups = "drop")
+  
+  # ── 2.  Bring event length for subject 1 ──
+  merged_df <- merged_df %>%
+    left_join(
+      fmri_recall_event_boundaries %>% 
+        rename(event_length_sub1 = event_length),
+      by = c("sub_name_1" = "subject", "event", "movie")
+    ) %>%
+    
+    # ── 3.  Bring event length for subject 2 ──
+    left_join(
+      fmri_recall_event_boundaries %>% 
+        rename(event_length_sub2 = event_length),
+      by = c("sub_name_2" = "subject", "event", "movie")
+    )
+  
+  model <- lmer(z_recall~scale(tm_sim_z)+true_details_sub_name_1_cent+true_details_sub_name_2_cent+event_length_sub1+event_length_sub2+ (1|sub_name_1)+(1|sub_name_2),data=merged_df,REML=FALSE, control = lmerControl(optimizer = "optimx", optCtrl = list(method = "L-BFGS-B")))
+  print(summary(model))
+  
+    # Extract summary of the model
+  model_summary <- summary(model)
+  for (term_name in term_list) {
+  
+
+
+  fixed_effects <- fixef(model)
+  slope_true_cd <- fixed_effects[term_name]
+  
+  # Extract standard errors for the fixed effects 
+  fixed_effects_se <- coef(summary(model))[, "Std. Error"]
+  
+  # Extract the standard error for the specific slope ('Days')
+  se_true_cd <- fixed_effects_se[term_name]
+  
+  n_observations <- nobs(model)
+  
+  se_adjust = se_true_cd*sqrt(n_observations-length(fixed_effects))/sqrt(n_observations/2-length(fixed_effects))
+  
+  t_new =  slope_true_cd/se_adjust
+  
+  # Calculate the two-tailed p-value
+  p_value <- 2 * (1 - pt(abs(t_new), n_observations/2-length(fixed_effects)))
+
+  
+  # Append results to the results data frame
+  results <- results %>%
+    add_row(file = roi_list[i], term = term_name, t_value = t_new, p_value = p_value)
+  }
+  i=i+1
+}
+print(n_observations/2-length(fixed_effects))
+# Print the results
+print(results)
+```
+
+```{r}
+# Save the results to a CSV file (optional)
+write.csv(results, "recall_results_June2025.csv", row.names = FALSE)
+```
+
+```{r}
+file_list <- list("/Users/alexbarnett/Documents/cartoon_recall/pattern_sim_2/isc_roi-0_data_frame_pairwise.csv", 
+                  "/Users/alexbarnett/Documents/cartoon_recall/pattern_sim_2/isc_roi-1_data_frame_pairwise.csv",
+                  "/Users/alexbarnett/Documents/cartoon_recall/pattern_sim_2/isc_roi-2_data_frame_pairwise.csv",
+                  "/Users/alexbarnett/Documents/cartoon_recall/pattern_sim_2/isc_roi-3_data_frame_pairwise.csv",
+                  "/Users/alexbarnett/Documents/cartoon_recall/pattern_sim_2/isc_roi-4_data_frame_pairwise.csv",
+                  "/Users/alexbarnett/Documents/cartoon_recall/pattern_sim_2/isc_roi-5_data_frame_pairwise.csv",
+                  "/Users/alexbarnett/Documents/cartoon_recall/pattern_sim_2/isc_roi-6_data_frame_pairwise.csv",
+                  "/Users/alexbarnett/Documents/cartoon_recall/pattern_sim_2/isc_roi-7_data_frame_pairwise.csv",
+                  "/Users/alexbarnett/Documents/cartoon_recall/pattern_sim_2/isc_roi-8_data_frame_pairwise.csv",
+                  "/Users/alexbarnett/Documents/cartoon_recall/pattern_sim_2/isc_roi-control_data_frame_pairwise.csv") 
+roi_list <-c('PMC',
+             'dmPFC',
+             'ATL',
+             'vmPFC',
+             'MTL',
+             'PreC',
+             'vLP',
+             'dLP',
+             'aLP',
+             'SMC')
+# Initialize an empty data frame to store results
+results <- data.frame(
+  file = character(),  # To record file name or data set identifier
+  term = character(),  # Model term
+  term_beta = numeric(), # t-value
+  term_se = numeric(), # p-value
+  stringsAsFactors = FALSE
+)
+term_list <- list("scale(tm_sim_z)")
+i=1
+# Loop through each data frame
+for (file in file_list) {
+  
+  # Load the data frame
+  isc_viewing_data_frame_pairwise <- read.csv(file)
+  
+  ## fisher z-transform the isc values
+  isc_viewing_data_frame_pairwise$z_viewing = atanh(isc_viewing_data_frame_pairwise$isc_viewing)
+  isc_viewing_data_frame_pairwise$z_recall = atanh(isc_viewing_data_frame_pairwise$isc_recall)
+
+  
+  #double the data so the random effects are fully crossed
+  isc_viewing_data_frame_pairwise_2 = isc_viewing_data_frame_pairwise
+  
+  isc_viewing_data_frame_pairwise_2$sub_name_1 = isc_viewing_data_frame_pairwise$sub_name_2
+  isc_viewing_data_frame_pairwise_2$sub_name_2 = isc_viewing_data_frame_pairwise$sub_name_1
+  
+  isc_viewing_data_frame_pairwise_2$true_cd_sub_name_1 = isc_viewing_data_frame_pairwise$true_cd_sub_name_2
+  isc_viewing_data_frame_pairwise_2$true_cd_sub_name_2 = isc_viewing_data_frame_pairwise$true_cd_sub_name_1
+  
+  isc_viewing_data_frame_pairwise_2$true_pd_sub_name_1 = isc_viewing_data_frame_pairwise$true_pd_sub_name_2
+  isc_viewing_data_frame_pairwise_2$true_pd_sub_name_2 = isc_viewing_data_frame_pairwise$true_pd_sub_name_1
+  
+  isc_viewing_data_frame_pairwise_2$unorg_cd_sub_name_1 = isc_viewing_data_frame_pairwise$unorg_cd_sub_name_2
+  isc_viewing_data_frame_pairwise_2$unorg_cd_sub_name_2 = isc_viewing_data_frame_pairwise$unorg_cd_sub_name_1
+  
+  isc_viewing_data_frame_pairwise_2$unorg_pd_sub_name_1 = isc_viewing_data_frame_pairwise$unorg_pd_sub_name_2
+  isc_viewing_data_frame_pairwise_2$unorg_pd_sub_name_2 = isc_viewing_data_frame_pairwise$unorg_pd_sub_name_1
+  
+  isc_viewing_data_frame_pairwise_2$correlation_z_sub_1 = isc_viewing_data_frame_pairwise$correlation_z_sub_2
+  isc_viewing_data_frame_pairwise_2$correlation_z_sub_2 = isc_viewing_data_frame_pairwise$correlation_z_sub_1
+  
+  isc_viewing_data_frame_pairwise_2$delay_sub_name_1 = isc_viewing_data_frame_pairwise$delay_sub_name_2
+  isc_viewing_data_frame_pairwise_2$delay_sub_name_2 = isc_viewing_data_frame_pairwise$delay_sub_name_1
+  
+  isc_data_frame_pairwise = rbind(isc_viewing_data_frame_pairwise,isc_viewing_data_frame_pairwise_2)
+  
+  merged_df <- inner_join(isc_data_frame_pairwise, combined_movies_tm_df, by = c("pair_name","event","movie"))
+  merged_df <- merged_df %>% mutate(true_details_sub_name_1 =true_cd_sub_name_1 + true_pd_sub_name_1) 
+  merged_df <- merged_df %>% mutate(true_details_sub_name_2 =true_cd_sub_name_2 + true_pd_sub_name_2) 
+  
+  merged_df <- merged_df %>% mutate(unorg_details_sub_name_1 =unorg_cd_sub_name_1 + unorg_pd_sub_name_1) 
+  merged_df <- merged_df %>% mutate(unorg_details_sub_name_2 =unorg_cd_sub_name_2 + unorg_pd_sub_name_2)
+  
+  merged_df <- merged_df %>% mutate(event_label = paste(movie,event,sep='_'))
+  merged_df<- merged_df%>%
+  group_by(sub_name_1.x) %>%
+  mutate(true_details_sub_name_1_cent = true_details_sub_name_1 - mean(true_details_sub_name_1)) %>%
+  ungroup()
+
+  merged_df<- merged_df%>%
+  group_by(sub_name_2.x) %>%
+  mutate(true_details_sub_name_2_cent = true_details_sub_name_2 - mean(true_details_sub_name_2)) %>%
+  ungroup()
+  
+  model <- lmer(z_recall~scale(tm_sim_z)+true_details_sub_name_1_cent+true_details_sub_name_2_cent+ (1|sub_name_1.x)+(1|sub_name_2.x),data=merged_df,REML=FALSE, control = lmerControl(optimizer = "optimx", optCtrl = list(method = "L-BFGS-B")))
+  print(summary(model))
+  
+    # Extract summary of the model
+  model_summary <- summary(model)
+  for (term_name in term_list) {
+  
+
+
+  fixed_effects <- fixef(model)
+  slope_true_cd <- fixed_effects[term_name]
+  
+  # Extract standard errors for the fixed effects 
+  fixed_effects_se <- coef(summary(model))[, "Std. Error"]
+  
+  # Extract the standard error for the specific slope ('Days')
+  se_true_cd <- fixed_effects_se[term_name]
+  
+  n_observations <- nobs(model)
+  
+  se_adjust = se_true_cd*sqrt(n_observations-length(fixed_effects))/sqrt(n_observations/2-length(fixed_effects))
+  
+  t_new =  slope_true_cd/se_adjust
+  
+  # Calculate the two-tailed p-value
+  p_value <- 2 * (1 - pt(abs(t_new), n_observations/2-length(fixed_effects)))
+
+  
+  # Append results to the results data frame
+  results <- results %>%
+    add_row(file = roi_list[i], term = term_name, term_beta = fixed_effects['scale(tm_sim_z)'], term_se = se_adjust)
+  }
+  i=i+1
+}
+print(n_observations/2-length(fixed_effects))
+# Print the results
+print(results)
+```
+
+```{r}
+roi_list <-c('PMC',
+             'dmPFC',
+             'ATL',
+             'vmPFC',
+             'MTL',
+             'PreC',
+             'vLP',
+             'dLP',
+             'aLP',
+             'SMC')
+
+colors <- c("#63aff9","#ff0000","#ff7700","#f5c042","#2c9741","#8adA99","#003300","#3c1d8a","#a61712","#60ebeb")
+p<-ggplot(results,aes( y = term_beta, x = fct_relevel(file,"vmPFC","PMC","dLP","aLP","dmPFC","ATL","MTL","PreC", "vLP", "SMC"), color = file)) +
+  geom_point(size =5) +
+  geom_errorbar(aes(ymin =term_beta-term_se, ymax = term_beta+term_se), width = 0,linewidth=2) +
+  geom_hline(yintercept = 0, linetype ="dashed", color = "gray40") +
+  theme_minimal() +
+  scale_color_manual(values =setNames(colors, results$file))+
+  labs(title = "Recall ISPS")+
+  ylim(-0.002, .0115)+
+  theme(
+    plot.title= element_text(size = 30, hjust = 0.5),
+    plot.margin = unit(c(1,.5,.5,.5),"cm"),
+    panel.grid.major.x = element_blank(),
+    #panel.grid.major.y = element_blank(),
+    panel.grid.minor.y = element_blank(),
+    panel.border = element_blank(),
+    axis.title.y = element_text(size = 30),
+    axis.title.x = element_blank(),
+    axis.line = element_line(color = "black"),
+    axis.ticks = element_line(color = "black"),
+    axis.text = element_text(size = 25),
+    axis.text.x = element_text(angle=90,size = 18),
+    legend.position = "none")+
+    ylab("Model Estimate")
+
+ggsave('recallISPS_topicSim_estimates_v1.png', width = 4.5,height = 6, units = "in", dpi = 300)
+
+```
+
+## making figures down here
+
+```{r,fig.width=3, fig.height=3}
+
+filtered_df<- merged_df
+
+model <- lmer(tm_sim_z~true_details_sub_name_1+true_details_sub_name_2+(1|sub_name_1.x)+(1|sub_name_2.x),data =merged_df)
+
+# Generate predictions and confidence intervals
+pred_df <- ggpredict(model, terms = "true_details_sub_name_1 [all]")  # Use ggpredict from sjPlot
+
+# Plot the data with the fixed-effect line and confidence ribbon
+p<-ggplot() +
+  # Scatter plot of observed data
+  #geom_point(data = filtered_df, aes(x = tm_sim_z, y = tm_sim_z), alpha = 0.6, color = "#63aff9") +
+  # Confidence ribbon for fixed-effects predictions
+  geom_ribbon(data = pred_df, aes(x = x, ymin = conf.low, ymax = conf.high), 
+              fill = "gray", alpha = 0.3) +
+  # Fixed-effect prediction line
+  geom_line(data = pred_df, aes(x = x, y = predicted), color ="darkblue", size = 1.2) +
+  theme_classic()+ 
+  labs(
+    x = "Details Recalled",
+    y = "Topic Similarity"
+  )
+# Save as TIFF
+ggsave('true_details3.png', plot = p, width = 2, height = 2, dpi = 300)
+```
+
+```{r,fig.width=3, fig.height=3}
+
+filtered_df<- merged_df
+
+model <- lmer(tm_sim_z~unorg_details_sub_name_1+unorg_details_sub_name_2+(1|sub_name_1.x)+(1|sub_name_2.x),data =merged_df)
+
+# Generate predictions and confidence intervals
+pred_df <- ggpredict(model, terms = "unorg_details_sub_name_1 [all]")  # Use ggpredict from sjPlot
+
+# Plot the data with the fixed-effect line and confidence ribbon
+p<-ggplot() +
+  # Scatter plot of observed data
+  #geom_point(data = filtered_df, aes(x = tm_sim_z, y = tm_sim_z), alpha = 0.6, color = "#63aff9") +
+  # Confidence ribbon for fixed-effects predictions
+  geom_ribbon(data = pred_df, aes(x = x, ymin = conf.low, ymax = conf.high), 
+              fill = "gray", alpha = 0.3) +
+  # Fixed-effect prediction line
+  geom_line(data = pred_df, aes(x = x, y = predicted), color ="darkblue", size = 1.2) +
+  theme_classic()+ 
+  labs(
+    x = "Instrusions",
+    y = "Topic Similarity"
+  )
+# Save as TIFF
+ggsave('intrusions3.png', plot = p, width = 2, height = 2, dpi = 300)
+```
+
+## making figures down here
+
+```{r}
+max(merged_df$tm_sim_z_std,na.rm=TRUE)
+```
+
+
+```{r}
+# Example lists
+files = c("/Users/alexbarnett/Documents/cartoon_recall/pattern_sim_2/isc_roi-0_data_frame_pairwise.csv", 
+                  "/Users/alexbarnett/Documents/cartoon_recall/pattern_sim_2/isc_roi-1_data_frame_pairwise.csv",
+                  "/Users/alexbarnett/Documents/cartoon_recall/pattern_sim_2/isc_roi-2_data_frame_pairwise.csv",
+                  "/Users/alexbarnett/Documents/cartoon_recall/pattern_sim_2/isc_roi-3_data_frame_pairwise.csv",
+                  "/Users/alexbarnett/Documents/cartoon_recall/pattern_sim_2/isc_roi-4_data_frame_pairwise.csv",
+                  "/Users/alexbarnett/Documents/cartoon_recall/pattern_sim_2/isc_roi-5_data_frame_pairwise.csv",
+                  "/Users/alexbarnett/Documents/cartoon_recall/pattern_sim_2/isc_roi-6_data_frame_pairwise.csv",
+                  "/Users/alexbarnett/Documents/cartoon_recall/pattern_sim_2/isc_roi-7_data_frame_pairwise.csv",
+                  "/Users/alexbarnett/Documents/cartoon_recall/pattern_sim_2/isc_roi-8_data_frame_pairwise.csv",
+                  "/Users/alexbarnett/Documents/cartoon_recall/pattern_sim_2/isc_roi-control_data_frame_pairwise.csv")
+colors <- c("#63aff9","#ff0000","#ff7700","#f5c042","#2c9741","#8adA99","#003300","#3c1d8a","#a61712","#60ebeb")
+
+roi_list <-c('PMC2.tiff',
+             'dmPFC2.tiff',
+             'Lat_temp2.tiff',
+             'vmPFC2.tiff',
+             'MTL2.tiff',
+             'POS_PreC2.tiff',
+             'Inf_Par2.tiff',
+             'PM_LatPar2.tiff',
+             'AT_LatPar2.tiff',
+             'SOM-MOT2.tiff')
+
+# Loop through files and matching colors
+for (i in seq_along(files)) {
+  isc_viewing_data_frame_pairwise <- read_csv(files[i])
+  file <- files[i]   # Get the current file
+  color <- colors[i] # Get the corresponding color
+  
+  ## fisher z-transform the isc values
+  isc_viewing_data_frame_pairwise$z_viewing = atanh(isc_viewing_data_frame_pairwise$isc_viewing)
+  isc_viewing_data_frame_pairwise$z_recall = atanh(isc_viewing_data_frame_pairwise$isc_recall)
+  
+  
+  #double the data so the random effects are fully crossed
+  isc_viewing_data_frame_pairwise_2 = isc_viewing_data_frame_pairwise
+  
+  isc_viewing_data_frame_pairwise_2$sub_name_1 = isc_viewing_data_frame_pairwise$sub_name_2
+  isc_viewing_data_frame_pairwise_2$sub_name_2 = isc_viewing_data_frame_pairwise$sub_name_1
+  
+  isc_viewing_data_frame_pairwise_2$true_cd_sub_name_1 = isc_viewing_data_frame_pairwise$true_cd_sub_name_2
+  isc_viewing_data_frame_pairwise_2$true_cd_sub_name_2 = isc_viewing_data_frame_pairwise$true_cd_sub_name_1
+  
+  isc_viewing_data_frame_pairwise_2$true_pd_sub_name_1 = isc_viewing_data_frame_pairwise$true_pd_sub_name_2
+  isc_viewing_data_frame_pairwise_2$true_pd_sub_name_2 = isc_viewing_data_frame_pairwise$true_pd_sub_name_1
+  
+  isc_viewing_data_frame_pairwise_2$unorg_cd_sub_name_1 = isc_viewing_data_frame_pairwise$unorg_cd_sub_name_2
+  isc_viewing_data_frame_pairwise_2$unorg_cd_sub_name_2 = isc_viewing_data_frame_pairwise$unorg_cd_sub_name_1
+  
+  isc_viewing_data_frame_pairwise_2$unorg_pd_sub_name_1 = isc_viewing_data_frame_pairwise$unorg_pd_sub_name_2
+  isc_viewing_data_frame_pairwise_2$unorg_pd_sub_name_2 = isc_viewing_data_frame_pairwise$unorg_pd_sub_name_1
+  
+  isc_viewing_data_frame_pairwise_2$correlation_z_sub_1 = isc_viewing_data_frame_pairwise$correlation_z_sub_2
+  isc_viewing_data_frame_pairwise_2$correlation_z_sub_2 = isc_viewing_data_frame_pairwise$correlation_z_sub_1
+  
+  isc_viewing_data_frame_pairwise_2$delay_sub_name_1 = isc_viewing_data_frame_pairwise$delay_sub_name_2
+  isc_viewing_data_frame_pairwise_2$delay_sub_name_2 = isc_viewing_data_frame_pairwise$delay_sub_name_1
+  
+  
+  isc_data_frame_pairwise = rbind(isc_viewing_data_frame_pairwise,isc_viewing_data_frame_pairwise_2)
+  
+  merged_df <- inner_join(isc_data_frame_pairwise, combined_movies_tm_df, by = c("pair_name","event","movie"))
+  merged_df <- merged_df %>% mutate(true_details_sub_name_1 =true_cd_sub_name_1 + true_pd_sub_name_1) 
+  merged_df <- merged_df %>% mutate(true_details_sub_name_2 =true_cd_sub_name_2 + true_pd_sub_name_2) 
+  
+  merged_df <- merged_df %>% mutate(unorg_details_sub_name_1 =unorg_cd_sub_name_1 + unorg_pd_sub_name_1) 
+  merged_df <- merged_df %>% mutate(unorg_details_sub_name_2 =unorg_cd_sub_name_2 + unorg_pd_sub_name_2) 
+  
+  merged_df$tm_sim_z_std <- scale(merged_df$tm_sim_z)
+  
+  merged_df<- merged_df%>%
+  group_by(sub_name_1.x) %>%
+  mutate(true_details_sub_name_1_cent = true_details_sub_name_1 - mean(true_details_sub_name_1)) %>%
+  ungroup()
+
+  merged_df<- merged_df%>%
+  group_by(sub_name_2.x) %>%
+  mutate(true_details_sub_name_2_cent = true_details_sub_name_2 - mean(true_details_sub_name_2)) %>%
+  ungroup()
+
+  #fit model
+
+  model <- lmer(z_viewing~tm_sim_z+true_details_sub_name_1_cent+true_details_sub_name_2_cent+(1|sub_name_1.x)+(1|sub_name_2.x),data =merged_df)
+  
+  # Generate predictions and confidence intervals
+  pred_df <- ggpredict(model, terms = "tm_sim_z [all]")  # Use ggpredict from sjPlot
+  
+  # Plot the data with the fixed-effect line and confidence ribbon
+  p<-ggplot() +
+    # Scatter plot of observed data
+    #geom_point(data = filtered_df, aes(x = tm_sim_z, y = tm_sim_z), alpha = 0.6, color = "#63aff9") +
+    # Confidence ribbon for fixed-effects predictions
+    geom_ribbon(data = pred_df, aes(x = x, ymin = conf.low, ymax = conf.high), 
+                fill = color, alpha = 0.3) +
+    # Fixed-effect prediction line
+    geom_line(data = pred_df, aes(x = x, y = predicted), color =color, size = 1.2) +
+    #scale_x_continuous(limits = c(0, 3))+
+    theme_classic()+ 
+    labs(
+      x = "Topic Similarity",
+      y = "ISPS"
+    )
+  # Save as TIFF
+  ggsave(roi_list[i], plot = p, width = 2, height = 2, dpi = 300)
+}
+```
